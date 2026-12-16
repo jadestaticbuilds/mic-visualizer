@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#050807">
+<title>Mic Visualizer</title>
+<style>
+*{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+html,body{margin:0;height:100%;background:#050807;color:#e8f5ee;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden}
+#stage{position:fixed;inset:0;width:100%;height:100dvh;display:block;touch-action:none}
+header{position:fixed;top:0;left:0;right:0;padding:calc(12px + env(safe-area-inset-top)) 16px 8px;display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none;z-index:3}
+h1{font-size:17px;margin:0;letter-spacing:.04em}h1 span{color:#2ee6a8}
+.sub{font-size:11px;color:#9db8ab;margin-top:3px;max-width:270px;line-height:1.35}
+#level{font-size:11px;color:#2ee6a8;border:1px solid #1d4a3a;border-radius:999px;padding:5px 9px;background:rgba(5,20,15,.65);white-space:nowrap}
+#start{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:4;background:radial-gradient(circle at 50% 42%,rgba(46,230,168,.14),transparent 55%)}
+.card{text-align:center;padding:24px;max-width:340px}
+.ring{width:112px;height:112px;margin:0 auto 20px;border-radius:50%;border:2px solid #2ee6a8;display:flex;align-items:center;justify-content:center;font-size:42px;box-shadow:0 0 42px rgba(46,230,168,.35),inset 0 0 28px rgba(46,230,168,.18);animation:pulse 2.2s ease-in-out infinite}
+@keyframes pulse{50%{transform:scale(1.05);box-shadow:0 0 62px rgba(46,230,168,.5),inset 0 0 34px rgba(46,230,168,.25)}}
+@media(prefers-reduced-motion:reduce){.ring{animation:none}}
+.card p{color:#b7cec2;font-size:14px;line-height:1.5}
+button{font:inherit;color:#e8f5ee;background:#0d1f18;border:1px solid #245c48;border-radius:999px;padding:11px 16px;min-height:44px;cursor:pointer}
+button:active{transform:scale(.97)}
+#startBtn{background:#2ee6a8;color:#04231a;border-color:#2ee6a8;font-weight:700;padding:14px 28px;font-size:16px}
+#err{color:#ffb4a2;min-height:20px;font-size:13px}
+#controls{position:fixed;left:0;right:0;bottom:0;z-index:3;padding:10px 12px 34px;padding-bottom:max(34px,calc(10px + env(safe-area-inset-bottom)));background:linear-gradient(transparent,rgba(3,10,7,.88) 35%)}
+.modes{display:flex;gap:7px;overflow-x:auto;padding:4px 0 10px;scrollbar-width:none}.modes::-webkit-scrollbar{display:none}
+.modes button{flex:1 0 auto;padding:10px 13px;font-size:13px}
+.modes button.on{background:#2ee6a8;color:#04231a;border-color:#2ee6a8;font-weight:700}
+.row{display:flex;align-items:center;gap:10px;font-size:12px;color:#9db8ab}
+.row input{flex:1;accent-color:#2ee6a8;height:44px}
+#fs{flex:0 0 auto}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<header>
+  <div><h1>Mic <span>Visualizer</span></h1><div class="sub">Live only. No recording, no storage, no network — sound never leaves this phone.</div></div>
+  <div id="level">mic off</div>
+</header>
+
+<div id="start">
+  <div class="card">
+    <div class="ring" aria-hidden="true">🎙</div>
+    <p>Tap start and allow the microphone. Talk, play music, tap the table — watch it react.</p>
+    <button id="startBtn">Start listening</button>
+    <p id="err" role="alert"></p>
+    <p style="font-size:12px">Nothing is recorded or sent anywhere. Closing this page stops the mic.</p>
+  </div>
+</div>
+
+<div id="controls" class="hidden">
+  <div class="modes" role="tablist" aria-label="Visual mode">
+    <button data-mode="bloom" class="on">Bloom</button>
+    <button data-mode="bars">Spectrum</button>
+    <button data-mode="wave">Waveform</button>
+    <button data-mode="particles">Particles</button>
+  </div>
+  <div class="row">
+    <label for="sens">Sensitivity</label>
+    <input id="sens" type="range" min="0.3" max="3" step="0.05" value="1">
+    <button id="fs" aria-label="Fullscreen">⛶ Full</button>
+  </div>
+</div>
+
+<script>
+'use strict';
+const canvas=document.getElementById('stage'),ctx=canvas.getContext('2d');
+const startEl=document.getElementById('start'),controls=document.getElementById('controls');
+const errEl=document.getElementById('err'),levelEl=document.getElementById('level');
+let W=0,H=0,DPR=1,mode='bloom',sens=1,analyser=null,freq=null,time=null,stream=null;
+let smoothBass=0,smoothLevel=0,particles=[],hueShift=0;
+
+function resize(){
+  DPR=Math.min(devicePixelRatio||1,2);
+  W=innerWidth;H=innerHeight;
+  canvas.width=W*DPR;canvas.height=H*DPR;
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+addEventListener('resize',resize);resize();
+
+document.querySelectorAll('.modes button').forEach(b=>{
+  b.addEventListener('click',()=>{
+    mode=b.dataset.mode;
+    document.querySelectorAll('.modes button').forEach(x=>x.classList.toggle('on',x===b));
+    ctx.fillStyle='#050807';ctx.fillRect(0,0,W,H);
+  });
+});
+document.getElementById('sens').addEventListener('input',e=>sens=parseFloat(e.target.value));
+document.getElementById('fs').addEventListener('click',()=>{
+  if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
+  else document.documentElement.requestFullscreen().catch(()=>{});
+});
+
+document.getElementById('startBtn').addEventListener('click',async()=>{
+  errEl.textContent='';
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    errEl.textContent='This browser does not expose a microphone here. Try Chrome over HTTPS.';
+    return;
+  }
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  }catch(e){
+    errEl.textContent=(e&&e.name==='NotAllowedError')
+      ?'Microphone permission was denied. Allow it in the browser site settings, then tap Start again.'
+      :'Could not open the microphone: '+((e&&e.message)||e);
+    return;
+  }
+  const AC=window.AudioContext||window.webkitAudioContext;
+  const ac=new AC();
+  await ac.resume();
+  const src=ac.createMediaStreamSource(stream);
+  analyser=ac.createAnalyser();
+  analyser.fftSize=2048;
+  analyser.smoothingTimeConstant=0.82;
+  src.connect(analyser); // analyser only — never connected to destination, no feedback, no recording
+  freq=new Uint8Array(analyser.frequencyBinCount);
+  time=new Uint8Array(analyser.fftSize);
+  startEl.classList.add('hidden');
+  controls.classList.remove('hidden');
+  levelEl.textContent='● live';
+  requestAnimationFrame(draw);
+});
+
+function bandAvg(a,b){let s=0;for(let i=a;i<b;i++)s+=freq[i];return s/((b-a)*255);}
+function jade(v,a){return `hsla(${152+v*38},92%,${42+v*28}%,${a})`;}
+
+function draw(t){
+  requestAnimationFrame(draw);
+  analyser.getByteFrequencyData(freq);
+  analyser.getByteTimeDomainData(time);
+  let sum=0;for(let i=0;i<time.length;i+=4){const d=(time[i]-128)/128;sum+=d*d;}
+  const rms=Math.min(1,Math.sqrt(sum/(time.length/4))*3.2*sens);
+  const bass=Math.min(1,bandAvg(1,10)*1.7*sens);
+  smoothLevel+=(rms-smoothLevel)*0.18;
+  smoothBass+=(bass-smoothBass)*0.22;
+  hueShift=(hueShift+0.15+smoothLevel*1.4)%360;
+
+  // trailing fade for motion feel
+  ctx.fillStyle=mode==='particles'?'rgba(5,8,7,0.16)':'rgba(5,8,7,0.34)';
+  ctx.fillRect(0,0,W,H);
+  const cx=W/2,cy=H*0.44;
+
+  if(mode==='bars'){
+    const n=Math.min(72,Math.floor(W/7)),bw=W/n;
+    for(let i=0;i<n;i++){
+      const idx=Math.floor(Math.pow(i/n,1.7)*(freq.length*0.72))+1;
+      const v=Math.min(1,freq[idx]/255*sens);
+      const h=Math.max(2,v*H*0.62);
+      ctx.fillStyle=jade(v,0.92);
+      ctx.shadowColor='rgba(46,230,168,.55)';ctx.shadowBlur=v*16;
+      const x=i*bw+bw*0.16,y=H*0.78-h;
+      ctx.beginPath();ctx.roundRect(x,y,bw*0.68,h,4);ctx.fill();
+      ctx.fillStyle=jade(v,0.16);ctx.fillRect(x,H*0.78+4,bw*0.68,h*0.22); // reflection
+    }
+    ctx.shadowBlur=0;
+  }
+  else if(mode==='wave'){
+    for(const [width,alpha,scale] of [[9,0.13,1],[3.5,0.95,1],[1.4,0.9,0.55]]){
+      ctx.beginPath();
+      const step=Math.ceil(time.length/W);
+      for(let x=0;x<W;x++){
+        const v=(time[Math.min(time.length-1,x*step)]-128)/128*sens;
+        const y=cy+v*H*0.34*scale;
+        x===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
+      }
+      ctx.strokeStyle=`hsla(${152+smoothLevel*40},95%,${55+smoothLevel*20}%,${alpha})`;
+      ctx.lineWidth=width;ctx.lineJoin='round';ctx.stroke();
+    }
+    // center orb breathing with level
+    const r=26+smoothLevel*90+smoothBass*40;
+    const g=ctx.createRadialGradient(cx,cy,0,cx,cy,r);
+    g.addColorStop(0,'rgba(46,230,168,.5)');g.addColorStop(1,'rgba(46,230,168,0)');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(cx,cy,r,0,7);ctx.fill();
+  }
+  else if(mode==='bloom'){
+    const base=Math.min(W,H)*0.16*(1+smoothBass*0.55);
+    const petals=96;
+    for(let ring=0;ring<3;ring++){
+      ctx.beginPath();
+      for(let i=0;i<=petals;i++){
+        const k=i%petals;
+        const idx=1+Math.floor(Math.pow(k/petals,1.6)*freq.length*0.6);
+        const v=Math.min(1,freq[idx]/255*sens);
+        const ang=(k/petals)*Math.PI*2 + t*0.00008*(ring+1) + ring*0.5;
+        const r=base*(0.72+ring*0.34)+v*Math.min(W,H)*(0.30-ring*0.055);
+        const x=cx+Math.cos(ang)*r,y=cy+Math.sin(ang)*r;
+        i===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
+      }
+      ctx.closePath();
+      ctx.strokeStyle=`hsla(${150+ring*26+smoothLevel*30},94%,${52+ring*9}%,${0.9-ring*0.24})`;
+      ctx.lineWidth=2.6-ring*0.6;
+      ctx.shadowColor='rgba(46,230,168,.6)';ctx.shadowBlur=14;
+      ctx.stroke();
+    }
+    ctx.shadowBlur=0;
+    const core=base*0.62;
+    const g=ctx.createRadialGradient(cx,cy,0,cx,cy,core);
+    g.addColorStop(0,`hsla(158,96%,${62+smoothLevel*22}%,.95)`);
+    g.addColorStop(0.55,'rgba(46,230,168,.42)');
+    g.addColorStop(1,'rgba(46,230,168,0)');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(cx,cy,core,0,7);ctx.fill();
+  }
+  else{ // particles
+    const spawn=Math.floor(smoothLevel*10+smoothBass*14);
+    for(let i=0;i<spawn&&particles.length<420;i++){
+      const ang=Math.random()*Math.PI*2;
+      const sp=0.4+Math.random()*(1.2+smoothBass*4.2);
+      particles.push({x:cx,y:cy,vx:Math.cos(ang)*sp,vy:Math.sin(ang)*sp-0.35,
+        life:1,decay:0.006+Math.random()*0.012,r:1+Math.random()*(2+smoothBass*3.5),
+        h:145+Math.random()*55});
+    }
+    particles=particles.filter(p=>p.life>0&&p.x>-30&&p.x<W+30&&p.y>-30&&p.y<H+30);
+    for(const p of particles){
+      p.x+=p.vx;p.y+=p.vy;p.vy-=0.008;p.vx*=0.992;p.vy*=0.992;p.life-=p.decay;
+      ctx.fillStyle=`hsla(${p.h},94%,${56+p.life*16}%,${p.life*0.9})`;
+      ctx.shadowColor='rgba(46,230,168,.65)';ctx.shadowBlur=8;
+      ctx.beginPath();ctx.arc(p.x,p.y,p.r*p.life+0.4,0,7);ctx.fill();
+    }
+    ctx.shadowBlur=0;
+    const r=18+smoothBass*64;
+    const g=ctx.createRadialGradient(cx,cy,0,cx,cy,r);
+    g.addColorStop(0,'rgba(160,255,218,.9)');g.addColorStop(1,'rgba(46,230,168,0)');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(cx,cy,r,0,7);ctx.fill();
+  }
+
+  levelEl.textContent='● live · '+Math.round(smoothLevel*100)+'%';
+}
+
+// stop mic cleanly when page hidden long / closed
+addEventListener('pagehide',()=>{if(stream)stream.getTracks().forEach(tr=>tr.stop());});
+</script>
+</body>
+</html>
