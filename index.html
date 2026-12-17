@@ -29,7 +29,7 @@ button:active{transform:scale(.97)}
 .modes button.on{background:#2ee6a8;color:#04231a;border-color:#2ee6a8;font-weight:700}
 .row{display:flex;align-items:center;gap:10px;font-size:12px;color:#9db8ab}
 .row input{flex:1;accent-color:#2ee6a8;height:44px}
-#fs{flex:0 0 auto}
+#fs,#stopBtn{flex:0 0 auto}
 .hidden{display:none!important}
 </style>
 </head>
@@ -46,7 +46,7 @@ button:active{transform:scale(.97)}
     <p>Tap start and allow the microphone. Talk, play music, tap the table — watch it react.</p>
     <button id="startBtn">Start listening</button>
     <p id="err" role="alert"></p>
-    <p style="font-size:12px">Nothing is recorded or sent anywhere. Closing this page stops the mic.</p>
+    <p style="font-size:12px">Nothing is recorded or sent anywhere. Stop, closing, or leaving this page stops the mic.</p>
   </div>
 </div>
 
@@ -60,6 +60,7 @@ button:active{transform:scale(.97)}
   <div class="row">
     <label for="sens">Sensitivity</label>
     <input id="sens" type="range" min="0.3" max="3" step="0.05" value="1">
+    <button id="stopBtn" aria-label="Stop microphone">&#9632; Stop</button>
     <button id="fs" aria-label="Fullscreen">⛶ Full</button>
   </div>
 </div>
@@ -71,6 +72,7 @@ const fb=document.createElement('canvas'),fbx=fb.getContext('2d'); // feedback /
 const startEl=document.getElementById('start'),controls=document.getElementById('controls');
 const errEl=document.getElementById('err'),levelEl=document.getElementById('level');
 let W=0,H=0,DPR=1,mode='bloom',sens=1,analyser=null,freq=null,time=null,stream=null;
+let ac=null,srcNode=null,rafId=null,running=false,starting=false;
 
 /* ---------- smoothed analysis state (attack fast, release slow: no jitter) ---------- */
 const NB=128;                       // log-frequency bands
@@ -105,10 +107,28 @@ document.getElementById('fs').addEventListener('click',()=>{
   else document.documentElement.requestFullscreen().catch(()=>{});
 });
 
+function stopListening(){
+  running=false;
+  if(rafId!==null){cancelAnimationFrame(rafId);rafId=null;}
+  if(stream){stream.getTracks().forEach(tr=>tr.stop());stream=null;}
+  if(srcNode){try{srcNode.disconnect();}catch(e){}srcNode=null;}
+  if(analyser){try{analyser.disconnect();}catch(e){}analyser=null;}
+  if(ac){const c=ac;ac=null;c.close().catch(()=>{});}
+  controls.classList.add('hidden');
+  startEl.classList.remove('hidden');
+  levelEl.textContent='mic off';
+}
+document.getElementById('stopBtn').addEventListener('click',stopListening);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopListening();});
+addEventListener('pagehide',stopListening);
+
 document.getElementById('startBtn').addEventListener('click',async()=>{
+  if(running||starting)return;
+  starting=true;
   errEl.textContent='';
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
     errEl.textContent='This browser does not expose a microphone here. Try Chrome over HTTPS.';
+    starting=false;
     return;
   }
   try{
@@ -117,22 +137,28 @@ document.getElementById('startBtn').addEventListener('click',async()=>{
     errEl.textContent=(e&&e.name==='NotAllowedError')
       ?'Microphone permission was denied. Allow it in the browser site settings, then tap Start again.'
       :'Could not open the microphone: '+((e&&e.message)||e);
+    starting=false;
+    return;
+  }
+  if(document.hidden){ // left while the prompt was up: don't keep the mic
+    stream.getTracks().forEach(tr=>tr.stop());stream=null;starting=false;
     return;
   }
   const AC=window.AudioContext||window.webkitAudioContext;
-  const ac=new AC();
+  ac=new AC();
   await ac.resume();
-  const src=ac.createMediaStreamSource(stream);
+  srcNode=ac.createMediaStreamSource(stream);
   analyser=ac.createAnalyser();
   analyser.fftSize=2048;
   analyser.smoothingTimeConstant=0.82;
-  src.connect(analyser); // analyser only — never connected to destination, no feedback, no recording
+  srcNode.connect(analyser); // analyser only — never connected to destination, no feedback, no recording
   freq=new Uint8Array(analyser.frequencyBinCount);
   time=new Uint8Array(analyser.fftSize);
   startEl.classList.add('hidden');
   controls.classList.remove('hidden');
   levelEl.textContent='● live';
-  requestAnimationFrame(draw);
+  running=true;starting=false;
+  rafId=requestAnimationFrame(draw);
 });
 
 function analyse(t){
@@ -387,7 +413,8 @@ function drawParticles(t,cx,cy){
 }
 
 function draw(t){
-  requestAnimationFrame(draw);
+  if(!running||!analyser)return;
+  rafId=requestAnimationFrame(draw);
   frame++;
   analyse(t);
   const cx=W/2,cy=H*0.44;
@@ -398,8 +425,7 @@ function draw(t){
   if(frame%6===0)levelEl.textContent='● live · '+Math.round(level*100)+'%'+(pulse>0.5?' · beat':'');
 }
 
-// stop mic cleanly when page hidden long / closed
-addEventListener('pagehide',()=>{if(stream)stream.getTracks().forEach(tr=>tr.stop());});
+// teardown (Stop / visibilitychange hidden / pagehide) lives with stopListening above
 </script>
 </body>
 </html>
